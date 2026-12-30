@@ -1,0 +1,108 @@
+// Pocket Wallet • Prisma 7 + PostgreSQL. DATABASE_URL lives in prisma.config.ts.
+// Apply the companion SQL migration for checks and deferred integrity rules.
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum TransactionStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+enum LedgerEntryType {
+  DEBIT
+  CREDIT
+}
+
+model User {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name         String   @db.VarChar(150)
+  email        String   @unique @db.VarChar(255)
+  passwordHash String   @map("password_hash") @db.VarChar(255)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  wallet      Wallet?
+  bankAccount BankAccount?
+
+  @@map("users")
+}
+
+model Wallet {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String   @unique @map("user_id") @db.Uuid
+  balance   Decimal  @default(0) @db.Decimal(19, 2)
+  currency  String   @default("SAR") @db.Char(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user                 User          @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  sentTransactions     Transaction[] @relation("Sender")
+  receivedTransactions Transaction[] @relation("Receiver")
+  ledgerEntries        LedgerEntry[]
+
+  @@map("wallets")
+}
+
+model BankAccount {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String   @unique @map("user_id") @db.Uuid
+  accountNumber String   @unique @map("account_number") @db.VarChar(34)
+  bankCode      String   @map("bank_code") @db.VarChar(11)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@map("bank_accounts")
+}
+
+model Transaction {
+  id                String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Shared StreamCo and LedgerAPI deduplication key.
+  reference         String            @unique @db.VarChar(100)
+  /// Optional StreamCo metadata.
+  internalReference String?           @map("internal_reference") @db.VarChar(100)
+  senderWalletId    String            @map("sender_wallet_id") @db.Uuid
+  receiverWalletId  String            @map("receiver_wallet_id") @db.Uuid
+  amount            Decimal           @db.Decimal(19, 2)
+  currency          String            @default("SAR") @db.Char(3)
+  status            TransactionStatus @default(PENDING)
+  /// Omit empty notes and default payment/charge values from the HTTP payload.
+  notes             String[]          @default([])
+  paymentType       Int               @default(99) @map("payment_type")
+  chargeDetails     String            @default("SHA") @map("charge_details") @db.VarChar(3)
+  transactionDate   DateTime          @default(now()) @map("transaction_date") @db.Timestamptz(3)
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  senderWallet   Wallet        @relation("Sender", fields: [senderWalletId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  receiverWallet Wallet        @relation("Receiver", fields: [receiverWalletId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  ledgerEntries  LedgerEntry[]
+
+  @@index([senderWalletId, transactionDate(sort: Desc)])
+  @@index([receiverWalletId, transactionDate(sort: Desc)])
+  @@map("transactions")
+}
+
+model LedgerEntry {
+  id            String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  transactionId String          @map("transaction_id") @db.Uuid
+  walletId      String          @map("wallet_id") @db.Uuid
+  entryType     LedgerEntryType @map("entry_type")
+  amount        Decimal         @db.Decimal(19, 2)
+  createdAt     DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  wallet      Wallet      @relation(fields: [walletId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([transactionId, entryType])
+  @@unique([transactionId, walletId])
+  @@index([walletId, createdAt(sort: Desc)])
+  @@map("ledger_entries")
+}
